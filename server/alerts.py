@@ -8,7 +8,9 @@ def create_alert(
     alert_type: str,
     title: str,
     message: str,
-    severity: str = "WARNING"
+    severity: str = "WARNING",
+    target_pid: int | None = None,
+    target_process: str | None = None
 ):
     """
     Create a new monitoring alert.
@@ -27,9 +29,11 @@ def create_alert(
             message,
             severity,
             status,
+            target_pid,
+            target_process,
             created_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
         device_id,
         alert_type,
@@ -37,6 +41,8 @@ def create_alert(
         message,
         severity,
         "NEW",
+        target_pid,
+        target_process,
         now
     ))
 
@@ -67,6 +73,8 @@ def get_alerts(limit: int = 50):
             alerts.message,
             alerts.severity,
             alerts.status,
+            alerts.target_pid,
+            alerts.target_process,
             alerts.created_at
         FROM alerts
         LEFT JOIN pcs

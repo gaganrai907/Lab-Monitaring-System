@@ -2,6 +2,7 @@ import socket
 import time
 import uuid
 import requests
+import psutil
 
 from config import (
     SERVER_URL,
@@ -12,8 +13,8 @@ from config import (
     HEARTBEAT_INTERVAL
 )
 
-from detection.process_detector import detect_games
-from detection.active_window import detect_browser
+from detection.process_detector import detect_games, GAME_PROCESSES
+from detection.active_window import detect_browser, BROWSERS
 from detection.website_rules import detect_website
 
 
@@ -126,6 +127,68 @@ def send_heartbeat():
 
 
 # ============================================================
+# SAFE COMMANDS
+# ============================================================
+
+def execute_command(command):
+    action = command.get("action")
+    try:
+        pid = int(command.get("pid"))
+    except (TypeError, ValueError):
+        return False, "Invalid PID"
+
+    process_name = str(command.get("process", "")).strip().lower()
+    allowed = GAME_PROCESSES if action == "CLOSE_GAME" else (
+        BROWSERS if action == "CLOSE_BROWSER" else {}
+    )
+    if pid <= 0 or process_name not in allowed:
+        return False, "Command is not allowed"
+
+    try:
+        process = psutil.Process(pid)
+        if process.name().lower() != process_name:
+            return False, "Process name did not match PID"
+        process.terminate()
+        return True, f"Terminated {process_name} (PID {pid})"
+    except (
+        psutil.NoSuchProcess,
+        psutil.AccessDenied,
+        psutil.ZombieProcess
+    ) as error:
+        return False, str(error)
+
+
+def poll_commands():
+    url = f"{SERVER_URL}/api/commands/pending/{DEVICE_ID}"
+    try:
+        response = requests.get(url, headers=headers(), timeout=10)
+        response.raise_for_status()
+        commands = response.json().get("commands", [])
+    except requests.RequestException as error:
+        print(f"❌ Command polling failed: {error}")
+        return False
+
+    for command in commands:
+        success, message = execute_command(command)
+        result_url = f"{SERVER_URL}/api/commands/{command['id']}/result"
+        try:
+            response = requests.post(
+                result_url,
+                json={"success": success, "message": message},
+                headers=headers(),
+                timeout=10
+            )
+            response.raise_for_status()
+            print(
+                f"🛡️ Command {command['id']} "
+                f"{'completed' if success else 'rejected'}: {message}"
+            )
+        except requests.RequestException as error:
+            print(f"❌ Command result failed: {error}")
+    return True
+
+
+# ============================================================
 # GAME ALERT
 # ============================================================
 
@@ -141,7 +204,9 @@ def send_game_alert(game):
             f"{game['game']} detected on "
             f"{LAB_NAME} {PC_NUMBER}"
         ),
-        "severity": "HIGH"
+        "severity": "HIGH",
+        "target_pid": game["pid"],
+        "target_process": game["process"]
     }
 
     try:
@@ -190,7 +255,9 @@ def send_website_alert(website):
             f"({website['category']}) detected on "
             f"{LAB_NAME} {PC_NUMBER}"
         ),
-        "severity": "HIGH"
+        "severity": "HIGH",
+        "target_pid": website.get("pid"),
+        "target_process": website.get("process")
     }
 
     try:
@@ -306,6 +373,9 @@ def check_website():
 
         return
 
+    website["pid"] = browser["pid"]
+    website["process"] = browser["process"]
+
 
     # Website key
     website_key = (
@@ -378,6 +448,9 @@ def main():
 
             # Heartbeat
             send_heartbeat()
+
+            # Safe server commands
+            poll_commands()
 
             # Game detection
             check_games()

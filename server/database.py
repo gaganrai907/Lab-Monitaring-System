@@ -1,4 +1,5 @@
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -66,6 +67,8 @@ def init_database():
             message TEXT NOT NULL,
             severity TEXT DEFAULT 'WARNING',
             status TEXT DEFAULT 'NEW',
+            target_pid INTEGER,
+            target_process TEXT,
             created_at TEXT NOT NULL
         )
     """)
@@ -80,6 +83,39 @@ def init_database():
             value TEXT NOT NULL
         )
     """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS commands (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id TEXT NOT NULL,
+            alert_id INTEGER,
+            action TEXT NOT NULL,
+            pid INTEGER NOT NULL,
+            process TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            result TEXT,
+            created_at TEXT NOT NULL,
+            completed_at TEXT
+        )
+    """)
+
+    for column, definition in (
+        ("target_pid", "INTEGER"),
+        ("target_process", "TEXT"),
+    ):
+        try:
+            cursor.execute(
+                f"ALTER TABLE alerts ADD COLUMN {column} {definition}"
+            )
+        except sqlite3.OperationalError:
+            pass
+
+    try:
+        cursor.execute(
+            "ALTER TABLE commands ADD COLUMN alert_id INTEGER"
+        )
+    except sqlite3.OperationalError:
+        pass
 
     # AI restriction default = ENABLED
     cursor.execute("""
@@ -178,3 +214,98 @@ def delete_alerts_for_lab(lab_name: str):
     connection.close()
 
     return deleted_count
+
+
+# ============================================================
+# COMMANDS
+# ============================================================
+
+def create_command(
+    device_id: str,
+    action: str,
+    pid: int,
+    process: str,
+    alert_id: int | None = None,
+):
+    connection = get_connection()
+    cursor = connection.cursor()
+    now = datetime.now(timezone.utc).isoformat()
+
+    # A command is idempotent while it is being delivered.  This prevents
+    # repeated Telegram taps from queueing multiple kills for one alert.
+    cursor.execute("""
+        SELECT id, device_id, alert_id, action, pid, process, status
+        FROM commands
+        WHERE device_id = ? AND alert_id IS ? AND action = ? AND pid = ?
+          AND process = ? AND status IN ('PENDING', 'RUNNING')
+        ORDER BY id DESC LIMIT 1
+    """, (device_id, alert_id, action, pid, process))
+    existing = cursor.fetchone()
+    if existing:
+        connection.close()
+        return dict(existing)
+
+    cursor.execute("""
+        INSERT INTO commands (
+            device_id, alert_id, action, pid, process, status, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, 'PENDING', ?)
+    """, (device_id, alert_id, action, pid, process, now))
+
+    command_id = cursor.lastrowid
+    connection.commit()
+    connection.close()
+    return {"id": command_id, "status": "PENDING"}
+
+
+def get_pending_commands(device_id: str):
+    connection = get_connection()
+    cursor = connection.cursor()
+    cursor.execute("""
+        SELECT id, device_id, alert_id, action, pid, process, status, created_at
+        FROM commands
+        WHERE device_id = ? AND status = 'PENDING'
+        ORDER BY id ASC
+    """, (device_id,))
+    commands = [dict(row) for row in cursor.fetchall()]
+    connection.close()
+    return commands
+
+
+def complete_command(command_id: int, success: bool, message: str | None):
+    connection = get_connection()
+    cursor = connection.cursor()
+    now = datetime.now(timezone.utc).isoformat()
+    status = "SUCCESS" if success else "FAILED"
+
+    cursor.execute("""
+        UPDATE commands
+        SET status = ?, result = ?, completed_at = ?
+        WHERE id = ? AND status = 'PENDING'
+    """, (status, message, now, command_id))
+    updated = cursor.rowcount
+    if updated:
+        cursor.execute("""
+            UPDATE alerts
+            SET status = ?
+            WHERE id = (
+                SELECT alert_id
+                FROM commands
+                WHERE id = ?
+            )
+        """, ("CLOSED" if success else "COMMAND_FAILED", command_id))
+    connection.commit()
+    connection.close()
+    return updated > 0
+
+
+def get_command(command_id: int):
+    connection = get_connection()
+    row = connection.execute(
+        """SELECT id, device_id, alert_id, action, pid, process, status,
+                  result, created_at, completed_at
+           FROM commands WHERE id = ?""",
+        (command_id,),
+    ).fetchone()
+    connection.close()
+    return dict(row) if row else None

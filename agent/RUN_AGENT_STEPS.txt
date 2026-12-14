@@ -1,0 +1,57 @@
+RUN ONLY THE AGENT ON A LAB PC (WINDOWS)
+
+The lab PC needs only the "agent" folder. Do not install or start the
+server or Telegram bot on the lab PC. The agent connects to the server
+running on another computer.
+
+1. Copy the complete "agent" folder to the lab PC. Keep agent.py,
+   config.py, requirements.txt, and the communication, control, and
+   detection folders together.
+
+2. Open PowerShell in the copied agent folder. Example:
+
+       Set-Location 'D:\LabMonitor\agent'
+       py --version
+
+3. Create a private Python environment and install the agent packages:
+
+       py -m venv .venv
+       .\.venv\Scripts\python.exe -m pip install --upgrade pip
+       .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+4. Set the server address and credentials in this same PowerShell
+   window. Replace the server IP if it is different, and replace the
+   API key with the key provided by the server administrator:
+
+       $env:SERVER_URL = 'http://10.98.196.148:8000'
+       $env:SERVER_API_KEY = 'REPLACE_WITH_SERVER_API_KEY'
+       $env:LAB_NAME = 'LAB-1'
+       $env:PC_NUMBER = 'PC-02'
+
+   Use a unique PC_NUMBER for each lab computer. Do not share the API
+   key or save a real key in this text file.
+
+5. Before starting the agent, confirm the server is reachable:
+
+       Test-NetConnection 10.98.196.148 -Port 8000
+       Invoke-RestMethod http://10.98.196.148:8000/health
+
+   Continue when TcpTestSucceeded is True and the health response says
+   status is ok. Use the same server IP in SERVER_URL above.
+
+6. Start the agent:
+
+       .\.venv\Scripts\python.exe .\agent.py
+
+   Leave this window open while monitoring is active. Press Ctrl+C to
+   stop the agent. To run it again in a new PowerShell window, repeat
+   Step 4 first, then Step 6.
+
+TROUBLESHOOTING
+
+- Connection refused: check the server IP, network access, and that the
+  server is running and reachable on port 8000.
+- No connection adapters: SERVER_URL must start with http:// and must
+  not include "SERVER_URL=" inside its value.
+- 401 Invalid API key: ask the server administrator to verify the key.
+- No module named ...: run the package installation commands in Step 3.

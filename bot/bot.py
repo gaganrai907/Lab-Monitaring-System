@@ -272,6 +272,54 @@ def get_alerts():
     return alerts
 
 
+def update_alert_status(alert_id, status):
+    response = api_request(
+        "POST",
+        f"/api/alerts/{alert_id}/status",
+        json={"status": status}
+    )
+
+    if response is None:
+        return False
+
+    data = response_json(response)
+    return bool(data and data.get("success"))
+
+
+def create_command(
+    device_id,
+    alert_id,
+    action_type,
+    target_pid,
+    target_process
+):
+    response = api_request(
+        "POST",
+        "/api/commands",
+        json={
+            "device_id": device_id,
+            "alert_id": alert_id,
+            "action": action_type,
+            "pid": target_pid,
+            "process": target_process
+        }
+    )
+
+    if response is None:
+        return None
+
+    data = response_json(response)
+    return data if data and data.get("success") else None
+
+
+def get_command_status(command_id):
+    response = api_request("GET", f"/api/commands/{command_id}")
+    if response is None:
+        return None
+    data = response_json(response)
+    return data.get("command") if data else None
+
+
 # ============================================================
 # IST TIME
 # ============================================================
@@ -417,11 +465,41 @@ def format_alert(alert):
     )
 
 
+def alert_action_keyboard(alert):
+    alert_type = str(alert.get("alert_type", "")).upper()
+    alert_id = alert.get("id")
+    status = str(alert.get("status", "NEW")).upper()
+
+    if alert_id is None:
+        return None
+    if status not in {"NEW", "COMMAND_FAILED"}:
+        return InlineKeyboardMarkup([[
+            InlineKeyboardButton(f"Status: {status}", callback_data="game_locked")
+        ]])
+    if alert_type == "GAME_DETECTED":
+        action = ("🎮 Close Game", f"close_game:{alert_id}")
+    elif alert_type == "RESTRICTED_WEBSITE":
+        action = ("🌐 Close Browser", f"close_browser:{alert_id}")
+    else:
+        return None
+
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton(
+            action[0],
+            callback_data=action[1]
+        ),
+        InlineKeyboardButton(
+            "🚫 Ignore",
+            callback_data=f"ignore_alert:{alert_id}"
+        )
+    ]])
+
+
 # ============================================================
 # MAIN MENU
 # ============================================================
 
-def main_menu(role):
+def main_menu():
 
     buttons = [
         [
@@ -499,8 +577,9 @@ def restriction_keyboard(
 
 async def start(
     update: Update,
-    context: ContextTypes.DEFAULT_TYPE
+    _context: ContextTypes.DEFAULT_TYPE
 ):
+    del _context
 
     if not update.effective_user:
         return
@@ -536,12 +615,13 @@ async def start(
         user.full_name
     )
 
+    assert update.message is not None
     await update.message.reply_text(
         f"👋 Welcome, {name}!\n\n"
         f"Role: *{role}*\n\n"
         "🎛️ *Control Panel*",
         parse_mode="Markdown",
-        reply_markup=main_menu(role)
+        reply_markup=main_menu()
     )
 
 
@@ -551,8 +631,9 @@ async def start(
 
 async def help_command(
     update: Update,
-    context: ContextTypes.DEFAULT_TYPE
+    _context: ContextTypes.DEFAULT_TYPE
 ):
+    del _context
 
     if not update.effective_user:
         return
@@ -565,6 +646,7 @@ async def help_command(
 
     if not db_user:
 
+        assert update.message is not None
         await update.message.reply_text(
             "❌ Unauthorized user."
         )
@@ -600,6 +682,7 @@ async def help_command(
             f"{db_user.get('assigned_lab') or 'Not assigned'}"
         )
 
+    assert update.message is not None
     await update.message.reply_text(
         message,
         parse_mode="Markdown"
@@ -612,8 +695,9 @@ async def help_command(
 
 async def id_command(
     update: Update,
-    context: ContextTypes.DEFAULT_TYPE
+    _context: ContextTypes.DEFAULT_TYPE
 ):
+    del _context
 
     user = update.effective_user
 
@@ -626,6 +710,7 @@ async def id_command(
         else "Not set"
     )
 
+    assert update.message is not None
     await update.message.reply_text(
         "👤 *Your Telegram Information*\n\n"
         f"Name: {user.full_name}\n"
@@ -788,6 +873,7 @@ async def pcs(
     if not user:
         return
 
+    assert update.effective_chat is not None
     await show_pcs(
         update.effective_chat.id,
         user.id,
@@ -834,70 +920,16 @@ async def show_alerts(
 
         return
 
-    message = "🚨 *Latest Alerts*\n\n"
-
     for alert in alert_list[:10]:
-
-        severity = str(
-            alert.get(
-                "severity",
-                "INFO"
-            )
-        ).upper()
-
-        if severity == "HIGH":
-            icon = "🔴"
-
-        elif severity == "WARNING":
-            icon = "🟠"
-
-        else:
-            icon = "🔵"
-
-        lab_name = (
-            alert.get("lab_name")
-            or "Unknown Lab"
+        text = format_alert(alert) + (
+            f"\n📌 Status: `{str(alert.get('status', 'NEW')).upper()}`"
         )
-
-        pc_number = (
-            alert.get("pc_number")
-            or "Unknown PC"
+        await bot.send_message(
+            chat_id=chat_id,
+            text=text,
+            parse_mode="Markdown",
+            reply_markup=alert_action_keyboard(alert),
         )
-
-        title = (
-            alert.get("title")
-            or "Lab Alert"
-        )
-
-        alert_type = (
-            alert.get("alert_type")
-            or "Unknown"
-        )
-
-        alert_message = (
-            alert.get("message")
-            or "No message"
-        )
-
-        alert_time = format_ist_time(
-            alert.get("created_at")
-        )
-
-        message += (
-            f"{icon} *{title}*\n"
-            f"🏫 Lab: `{lab_name}`\n"
-            f"🖥️ PC: `{pc_number}`\n"
-            f"🎯 Type: `{alert_type}`\n"
-            f"📝 {alert_message}\n"
-            f"⚠️ Severity: `{severity}`\n"
-            f"🕐 `{alert_time}`\n\n"
-        )
-
-    await bot.send_message(
-        chat_id=chat_id,
-        text=message,
-        parse_mode="Markdown"
-    )
 
 
 # ============================================================
@@ -914,6 +946,7 @@ async def alerts(
     if not user:
         return
 
+    assert update.effective_chat is not None
     await show_alerts(
         update.effective_chat.id,
         user.id,
@@ -1000,6 +1033,7 @@ async def labs(
     if not user:
         return
 
+    assert update.effective_chat is not None
     await show_labs(
         update.effective_chat.id,
         user.id,
@@ -1190,6 +1224,7 @@ async def restrictions(
     if not user:
         return
 
+    assert update.effective_chat is not None
     await show_restrictions(
         update.effective_chat.id,
         user.id,
@@ -1248,8 +1283,9 @@ def delete_lab_alerts(
 
 async def delete_alerts_command(
     update: Update,
-    context: ContextTypes.DEFAULT_TYPE
+    _context: ContextTypes.DEFAULT_TYPE
 ):
+    del _context
 
     user = update.effective_user
 
@@ -1270,12 +1306,14 @@ async def delete_alerts_command(
 
         if is_callback:
 
+            assert update.callback_query is not None
             await update.callback_query.edit_message_text(
                 text
             )
 
         else:
 
+            assert update.message is not None
             await update.message.reply_text(
                 text
             )
@@ -1313,12 +1351,14 @@ async def delete_alerts_command(
 
             if is_callback:
 
+                assert update.callback_query is not None
                 await update.callback_query.edit_message_text(
                     text
                 )
 
             else:
 
+                assert update.message is not None
                 await update.message.reply_text(
                     text
                 )
@@ -1343,12 +1383,14 @@ async def delete_alerts_command(
 
         if is_callback:
 
+            assert update.callback_query is not None
             await update.callback_query.edit_message_text(
                 text
             )
 
         else:
 
+            assert update.message is not None
             await update.message.reply_text(
                 text
             )
@@ -1370,6 +1412,7 @@ async def delete_alerts_command(
 
     if is_callback:
 
+        assert update.callback_query is not None
         await update.callback_query.edit_message_text(
             text,
             parse_mode="Markdown",
@@ -1378,6 +1421,7 @@ async def delete_alerts_command(
 
     else:
 
+        assert update.message is not None
         await update.message.reply_text(
             text,
             parse_mode="Markdown",
@@ -1433,8 +1477,9 @@ async def callback_handler(
 
     if action == "menu_pcs":
 
+        assert query.message is not None
         await show_pcs(
-            query.message.chat_id,
+            query.message.chat.id,
             user.id,
             context.bot
         )
@@ -1447,8 +1492,9 @@ async def callback_handler(
 
     if action == "menu_alerts":
 
+        assert query.message is not None
         await show_alerts(
-            query.message.chat_id,
+            query.message.chat.id,
             user.id,
             context.bot
         )
@@ -1461,8 +1507,9 @@ async def callback_handler(
 
     if action == "menu_labs":
 
+        assert query.message is not None
         await show_labs(
-            query.message.chat_id,
+            query.message.chat.id,
             user.id,
             context.bot
         )
@@ -1475,8 +1522,9 @@ async def callback_handler(
 
     if action == "menu_restrictions":
 
+        assert query.message is not None
         await show_restrictions(
-            query.message.chat_id,
+            query.message.chat.id,
             user.id,
             context.bot
         )
@@ -1672,6 +1720,120 @@ async def callback_handler(
 
         return
 
+    if action and action.startswith("ignore_alert:"):
+
+        alert_id = action.split(":", 1)[1]
+        alerts_list = filter_alerts_for_user(
+            get_alerts(),
+            db_user
+        )
+        alert = next(
+            (
+                item for item in alerts_list
+                if str(item.get("id")) == alert_id
+            ),
+            None
+        )
+
+        if alert is None:
+            await query.edit_message_text(
+                "❌ Alert not found or not authorized."
+            )
+            return
+
+        if not update_alert_status(alert_id, "IGNORED"):
+            await query.edit_message_text(
+                "❌ Alert status update failed."
+            )
+            return
+
+        await query.edit_message_text(
+            "🚫 Alert ignored."
+        )
+        return
+
+    if action and action.startswith("close_game:"):
+
+        if db_user.get("role") not in ALLOWED_ROLES:
+            await query.edit_message_text(
+                "❌ You do not have permission."
+            )
+            return
+
+        alert_id = action.split(":", 1)[1]
+        alerts_list = filter_alerts_for_user(
+            get_alerts(),
+            db_user
+        )
+        alert = next(
+            (
+                item for item in alerts_list
+                if str(item.get("id")) == alert_id
+            ),
+            None
+        )
+
+        if alert is None:
+            await query.edit_message_text(
+                "❌ Alert not found or not authorized."
+            )
+            return
+
+        if str(alert.get("alert_type", "")).upper() != "GAME_DETECTED":
+            await query.edit_message_text(
+                "❌ This alert is not a game alert."
+            )
+            return
+
+        command = create_command(
+            device_id=alert.get("device_id"),
+            alert_id=alert_id,
+            action_type="CLOSE_GAME",
+            target_pid=alert.get("target_pid"),
+            target_process=alert.get("target_process")
+        )
+
+        if command is None:
+            await query.edit_message_text(
+                "❌ Could not queue the close-game command."
+            )
+            return
+        context.application.bot_data.setdefault("command_chats", {})[
+            str(command["command_id"])
+        ] = query.message.chat.id if query.message else query.from_user.id
+        await query.edit_message_text(
+            "🎮 Close-game command queued (the agent will verify the process)."
+        )
+        return
+
+    if action and action.startswith("close_browser:"):
+        if db_user.get("role") not in ALLOWED_ROLES:
+            await query.edit_message_text("❌ You do not have permission.")
+            return
+        alert_id = action.split(":", 1)[1]
+        alert = next(
+            (item for item in filter_alerts_for_user(get_alerts(), db_user)
+             if str(item.get("id")) == alert_id), None)
+        if alert is None:
+            await query.edit_message_text("❌ Alert not found or not authorized.")
+            return
+        if str(alert.get("alert_type", "")).upper() != "RESTRICTED_WEBSITE":
+            await query.edit_message_text("❌ This alert is not a browser alert.")
+            return
+        command = create_command(
+            device_id=alert.get("device_id"), alert_id=alert_id,
+            action_type="CLOSE_BROWSER", target_pid=alert.get("target_pid"),
+            target_process=alert.get("target_process"))
+        if command is None:
+            await query.edit_message_text("❌ Could not queue the close-browser command.")
+            return
+        context.application.bot_data.setdefault("command_chats", {})[
+            str(command["command_id"])
+        ] = query.message.chat.id if query.message else query.from_user.id
+        await query.edit_message_text(
+            "🌐 Close-browser command queued (the agent will verify the process).")
+        return
+
     # ========================================================
     # UNKNOWN CALLBACK
     # ========================================================
@@ -1691,6 +1853,22 @@ async def monitor_alerts(
 ):
 
     try:
+        command_chats = context.application.bot_data.setdefault(
+            "command_chats", {}
+        )
+        for command_id, chat_id in list(command_chats.items()):
+            command = get_command_status(command_id)
+            if not command or command.get("status") in {"PENDING", "RUNNING"}:
+                continue
+            status = command.get("status")
+            result = command.get("result") or "No result returned."
+            icon = "✅" if status == "SUCCESS" else "❌"
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text=f"{icon} Command `{command_id}`: *{status}*\n{result}",
+                parse_mode="Markdown",
+            )
+            del command_chats[command_id]
 
         alerts_list = get_alerts()
 
@@ -1819,7 +1997,8 @@ async def monitor_alerts(
                     await context.bot.send_message(
                         chat_id=telegram_id,
                         text=message,
-                        parse_mode="Markdown"
+                        parse_mode="Markdown",
+                        reply_markup=alert_action_keyboard(alert)
                     )
 
                     print(
@@ -1851,9 +2030,10 @@ async def monitor_alerts(
 # ============================================================
 
 async def error_handler(
-    update: object,
+    _update: object,
     context: ContextTypes.DEFAULT_TYPE
 ):
+    del _update
 
     print(
         "❌ Telegram bot error:",
